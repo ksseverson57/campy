@@ -123,11 +123,13 @@ def test_a_real_recording(tmp_path):
 	plain = RecordGray(tmp_path, "plain", "None")
 	smooth = RecordGray(tmp_path, "smooth", "atadenoise")
 	assert plain.shape == smooth.shape == (FRAMES, HEIGHT, WIDTH)
-	# No pixel moved by more than atadenoise's 4 gray levels (plus 1 for the
-	# rounding of the range conversion to yuv420p and back)
+	# No pixel moved by more than atadenoise's threshold, 2% of full scale, about
+	# 5 gray levels (measured on this scene: at most 4, after the rounding of the
+	# range conversion to yuv420p and back)
 	assert np.abs(smooth - plain).max() <= 5
-	# The still background's noise went down, frame to frame (measured: the
-	# frame-to-frame differences' spread 3.0 -> 2.1 gray levels)
+	# The still background's noise went down, frame to frame (measured once on
+	# this scene: the frame-to-frame differences' spread 3.0 -> 2.1 gray levels,
+	# a ratio of 0.71; the bound below leaves about 12% of margin)
 	background = (slice(90, 120), slice(0, WIDTH))
 	assert np.diff(smooth[:, background[0], background[1]], axis=0).std() < \
 		0.8 * np.diff(plain[:, background[0], background[1]], axis=0).std()

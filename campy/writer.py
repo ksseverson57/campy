@@ -122,9 +122,11 @@ def DenoiseArgs(cam_params):
 	"""
 	Temporal denoising before encoding (denoise). "atadenoise" averages each
 	pixel with the same pixel in the 2 frames before and the 2 after (s=5),
-	but only while they differ from it by at most 4 gray levels (of 255,
-	ffmpeg's default thresholds), so no pixel moves by more than 4, and a
-	moving animal's edges, which change by tens of levels, are left alone.
+	but only while they differ from it by less than ffmpeg's default
+	threshold (0a=0.02 of full scale, about 5 gray levels of 255; the sum of
+	the differences stays under 0b=0.04), so no pixel moves by more than
+	that, and a moving animal's edges, which change by tens of levels, are
+	left alone.
 	It runs on the CPU, first, on the frames as the camera sends them, before
 	ffmpeg converts them to what the encoder takes (-pix_fmt).
 
