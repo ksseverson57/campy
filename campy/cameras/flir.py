@@ -83,6 +83,9 @@ def OpenCamera(cam_params):
 
 def LoadSettings(camera, cam_params):
 
+	# A run that was killed before it closed the camera left it acquiring
+	RecoverAcquisition(camera, cam_params)
+
 	try:
 		# Configure trigger
 		cam_params = ConfigureTrigger(camera, cam_params)
@@ -105,20 +108,40 @@ def StartGrabbing(camera):
 		print("Error: {}".format(e))
 		return False
 	except Exception as e:
-		print("Exception in cameras/flir.py function StartGrabbing(camera): {}".foramt(e))
+		print("Exception in cameras/flir.py function StartGrabbing(camera): {}".format(e))
 		return False
 
 
 def GrabFrame(camera, frameNumber):
-	image_result = camera.GetNextImage(50) # timeout to wait for next frame, in ms
+	try:
+		image_result = camera.GetNextImage(50) # timeout to wait for next frame, in ms
+	except PySpin.SpinnakerException as e:
+		if CameraGone(camera, e):
+			raise unicam.CameraLost("the camera is no longer valid (unplugged?): {}".format(e))
+		raise
 
-	#  Ensure image completion
+	#  Ensure image completion. An incomplete image is released too: its buffer
+	#  is the camera's, and one never released is one it can no longer fill.
 	if image_result.IsIncomplete():
 		image_status = image_result.GetImageStatus()
+		image_result.Release()
 		print("Image incomplete with image status %d ..." % image_status)
 		raise ImageNotCompleteException("Image not complete", image_status)
 
 	return image_result
+
+
+def CameraGone(camera, error):
+	# True when Spinnaker says the camera can no longer be used, asked after
+	# GetNextImage fails: error -1024 (SPINNAKER_ERR_INVALID_CAMERA, what an
+	# unplugged Blackfly S gives every 50 ms), or IsValid() False. Not a
+	# timeout (-1011): a triggered camera waits for its first trigger that way.
+	if getattr(error, "errorcode", None) == getattr(PySpin, "SPINNAKER_ERR_INVALID_CAMERA", -1024):
+		return True
+	try:
+		return camera.IsValid() is False
+	except Exception:
+		return False
 
 
 def GetImageArray(grabResult):
@@ -164,24 +187,15 @@ def ReleaseFrame(grabResult):
 
 def CloseCamera(cam_params, camera):
 	print("Closing {}... Please wait.".format(cam_params["cameraName"]))
-	# Close camera after acquisition stops
-	while True:
+	# Each step is tried whatever the one before did, and an error is printed,
+	# not raised: EndAcquisition fails on a camera that was unplugged or never
+	# started, and the caller still has metadata to save and the writer to stop.
+	# A camera left acquiring is stopped at its next open (RecoverAcquisition).
+	for step, close in (("EndAcquisition", camera.EndAcquisition), ("DeInit", camera.DeInit)):
 		try:
-			try:
-				# Close camera
-				camera.EndAcquisition()
-				camera.DeInit()
-				del camera
-				break
-			except PySpin.SpinnakerException as e:
-				print("Error: {}".format(e))
-				raise
-			except Exception as e:
-				logging.error("Caught exception at cameras/flir.py CloseCamera: {}".format(e))
-				raise
-				break
-		except KeyboardInterrupt:
-			break
+			close()
+		except Exception as e:
+			print("{}: {} failed as it closed: {}".format(cam_params["cameraName"], step, e))
 
 
 def CloseSystem(system, device_list):
@@ -219,11 +233,13 @@ def ConfigureCustomImageSettings(camera, cam_params):
 
 		camera.AcquisitionMode.SetValue(PySpin.AcquisitionMode_Continuous)
 
-		# White Balance not supported for monochrome cameras
-		try:
-			camera.BalanceWhiteAuto.SetValue(PySpin.BalanceWhiteAuto_Off)
-		except:
-			print('Could not set white balance')
+		# White Balance not supported for monochrome cameras: their
+		# BalanceWhiteAuto node is there but not available, so they are skipped
+		if GetNode(camera.GetNodeMap(), "BalanceWhiteAuto", PySpin.CEnumerationPtr) is not None:
+			try:
+				camera.BalanceWhiteAuto.SetValue(PySpin.BalanceWhiteAuto_Off)
+			except Exception as e:
+				print("{}: could not set white balance: {}".format(cam_params["cameraName"], e))
 
 		cam_params = ConfigureFrameWidth(camera, cam_params)
 		cam_params = ConfigureFrameHeight(camera, cam_params)
@@ -302,7 +318,7 @@ def ConfigureBuffer(camera, cam_params):
 		handling_mode.SetIntValue(handling_mode_entry.GetValue())
 		print("BufferMode has been set to {}".format(handling_mode_entry.GetDisplayName()))
 
-		cam_params["bufferSize"] = stream_buffer_count_mode_manual.GetValue()
+		cam_params["bufferSize"] = buffer_count.GetValue()
 		cam_params["bufferMode"] = handling_mode_entry.GetDisplayName()
 	
 	except Exception as e:
@@ -476,6 +492,7 @@ def ConfigureFrameHeight(camera, cam_params):
 		# Get max offset values from the camera
 		max_h = height_to_set
 		try:
+			ZeroOffset(nodemap, "OffsetY", "Height")
 			max_h = PySpin.CIntegerPtr(nodemap.GetNode("Height")).GetMax()
 		except Exception as e:
 			logging.error("Caught exception at cameras/flir.py GetMax: {}".format(e))
@@ -525,6 +542,7 @@ def ConfigureFrameWidth(camera, cam_params):
 		# Get max offset values from the camera
 		max_w = width_to_set
 		try:
+			ZeroOffset(nodemap, "OffsetX", "Width")
 			max_w = PySpin.CIntegerPtr(nodemap.GetNode("Width")).GetMax()
 		except Exception as e:
 			logging.error("Caught exception at cameras/flir.py GetMax: {}".format(e))
@@ -558,6 +576,23 @@ def ConfigureFrameWidth(camera, cam_params):
 		logging.error("Caught exception at cameras/flir.py ConfigureFrameWidth: {}".format(e))
 
 	return cam_params
+
+
+def ZeroOffset(nodemap, offset, size):
+	# Moves the frame to the sensor's edge before its size is set and centred.
+	# Width's maximum is the sensor's width less OffsetX (Height's, less
+	# OffsetY), so with the offsets a smaller centred frame left (640x512 at
+	# 160, 128 on a 1280x1024 sensor) a full frame was refused ("Max = 1120")
+	# and a same-size frame centred on the wrong maximum. Left alone when the
+	# size cannot be set, so a frame that cannot be resized is not moved.
+	try:
+		size_node = PySpin.CIntegerPtr(nodemap.GetNode(size))
+		offset_node = PySpin.CIntegerPtr(nodemap.GetNode(offset))
+		if PySpin.IsAvailable(size_node) and PySpin.IsWritable(size_node) \
+		and PySpin.IsAvailable(offset_node) and PySpin.IsWritable(offset_node):
+			offset_node.SetValue(offset_node.GetMin())
+	except Exception as e:
+		logging.error("Caught exception at cameras/flir.py ZeroOffset {}: {}".format(offset, e))
 
 
 def ConfigureGain(camera, cam_params):
@@ -675,7 +710,11 @@ def ConfigurePixelFormat(camera, cam_params):
 		elif pixelFormat == "gray":
 			camera.PixelFormat.SetValue(PySpin.PixelFormat_Mono8)
 		else:
-			eval("camera.PixelFormat.SetValue(PySpin.PixelFormat_{}".format(pixelFormat))
+			# pixelFormatInput is also ffmpeg's name for the frames (writer.py),
+			# so only the names above are both an ffmpeg and a camera format
+			print("{}: campy sets pixelFormatInput \"gray\", \"rgb24\", \"bayer_rggb8\" or \"bayer_bggr8\" "
+				"on a FLIR camera, not \"{}\". The camera keeps its own pixel format.".format(
+				cam_params["cameraName"], pixelFormat))
 
 	except Exception as e:
 		logging.error("Error setting pixel format to {}: {}".format(pixelFormat, e))
@@ -744,6 +783,60 @@ def ConfigureTrigger(camera, cam_params):
 		logging.error("Caught error at cameras/flir.py ConfigureTrigger: {}".format(e))
 
 	return cam_params
+
+
+def GetNode(nodemap, name, kind):
+	# The named node as kind (PySpin.CEnumerationPtr, ...), or None where this
+	# camera has no such node or it cannot be read now
+	node = nodemap.GetNode(name)
+	if node is None:
+		return None
+	node = kind(node)
+	return node if PySpin.IsAvailable(node) and PySpin.IsReadable(node) else None
+
+
+# While a camera acquires, its frame size and pixel format are read only. A
+# run killed before CloseCamera leaves the camera acquiring, so the next run
+# could not set them: it logged errors and wrote frames of the old size into a
+# video of the new one (scrambled). TLParamsLocked does not show it (a new
+# process reads 0). The camera's AcquisitionStop ends it, or else Spinnaker's
+# own BeginAcquisition and EndAcquisition from the new process.
+FORMAT_NODES = (("PixelFormat", "CEnumerationPtr"), ("Width", "CIntegerPtr"), ("Height", "CIntegerPtr"))
+
+
+def FormatLocked(nodemap):
+	# True when the camera's frame size or pixel format cannot be set now
+	nodes = [GetNode(nodemap, name, getattr(PySpin, kind)) for name, kind in FORMAT_NODES]
+	return any(node is not None and not PySpin.IsWritable(node) for node in nodes)
+
+
+def RecoverAcquisition(camera, cam_params):
+	# Stops an acquisition an earlier run left running, and says so. Silent
+	# when the frame size and pixel format can be set.
+	name = cam_params["cameraName"]
+	try:
+		nodemap = camera.GetNodeMap()
+		if not FormatLocked(nodemap):
+			return
+		stop = GetNode(nodemap, "AcquisitionStop", PySpin.CCommandPtr)
+		if stop is not None and PySpin.IsWritable(stop):
+			try:
+				stop.Execute()
+			except PySpin.SpinnakerException as e:
+				logging.error("Caught error at cameras/flir.py RecoverAcquisition, AcquisitionStop: {}".format(e))
+		if FormatLocked(nodemap):
+			camera.BeginAcquisition()
+			camera.EndAcquisition()
+		stuck = FormatLocked(nodemap)
+	except Exception as e:
+		logging.error("Caught error at cameras/flir.py RecoverAcquisition: {}".format(e))
+		stuck = True
+	if stuck:
+		print("{}: its frame size and pixel format cannot be set, even after stopping its acquisition, so it "
+			"keeps the ones it has. Unplug it and plug it back in.".format(name))
+	else:
+		print("{}: still acquiring from a run that did not close it. Stopped it, so its frame size and pixel "
+			"format can be set.".format(name))
 
 
 def PrintDeviceInfo(nodemap, cam_params):
