@@ -105,6 +105,7 @@ campy-acquire ./configs/campy_config.yaml
 recTimeInSeconds: 3600
 ```
 - To manually end, press Ctrl^C. Please wait until campy exits!
+- Campy also stops on its own, the same way, when the disk it records to has less than `stopAtFreeGB` GB free (default 2), so that every video and its metadata are saved whole before the disk is full. `stopAtFreeGB: 0` turns this off.
 - Three files, "frametimes.mat", "frametimes.npy", and "metadata.csv", will be saved along with the video file in each camera folder containing timestamps, frame numbers, and other recording metadata.
 
 ### Helpful tips

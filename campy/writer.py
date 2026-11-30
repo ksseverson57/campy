@@ -1,8 +1,11 @@
 """
 """
 from imageio_ffmpeg import write_frames
-import os, sys, time, logging
+import os, sys, time, shutil, logging
 from campy.utils.utils import QueueKeyboardInterrupt
+
+# How often WriteFrames checks the free space on the video's disk (stopAtFreeGB)
+DISK_CHECK_SEC = 5
 
 def OpenWriter(cam_params, queue):
 	try:
@@ -139,13 +142,44 @@ def OpenWriter(cam_params, queue):
 
 	return writer, writing, readQueue
 
+def DiskNearlyFull(cam_params, folder):
+	# A disk that fills up stops ffmpeg in the middle of the video: the MP4
+	# never gets its index (unreadable), and the frame times and metadata have
+	# no room either. So below stopAtFreeGB GB free (0 = never), the recording
+	# is stopped while there is still room to close everything properly.
+	limit = cam_params["stopAtFreeGB"]
+	if not limit > 0:
+		return False
+	try:
+		free = shutil.disk_usage(folder).free / 1e9
+	except OSError as e:
+		logging.error("Caught exception at writer.py DiskNearlyFull: {}".format(e))
+		return False
+	if free >= limit:
+		return False
+	print("{}: only {:.2f} GB free on the disk of {} (stopAtFreeGB: {}). Stopping the recording, "
+		"as with Ctrl-C, so that the video and its metadata are saved whole."
+		.format(cam_params["cameraName"], int(free * 100) / 100, folder, limit), flush=True) # rounded down
+	return True
+
+
 def WriteFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue):
 	# Start ffmpeg video writer 
 	writer, writing, readQueue = OpenWriter(cam_params, stopReadQueue)
+	folder = os.path.join(cam_params["videoFolder"], cam_params["cameraName"])
+	nextDiskCheck = time.monotonic()
 
 	with QueueKeyboardInterrupt(readQueue):
 		# Write until interrupted and/or stop message received
 		while(writing):
+			# Check the free disk space every few seconds. When it is too low,
+			# stop grabbing, as Ctrl-C does: the frames grabbed so far are still
+			# written, and the camera, its metadata and the video are closed
+			if not stopReadQueue and time.monotonic() >= nextDiskCheck:
+				nextDiskCheck = time.monotonic() + DISK_CHECK_SEC
+				if DiskNearlyFull(cam_params, folder):
+					stopReadQueue.append("STOP")
+
 			if writeQueue:
 				writer.send(writeQueue.popleft())
 			else:
