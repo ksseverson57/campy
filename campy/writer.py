@@ -139,11 +139,24 @@ def OpenWriter(cam_params, queue):
 
 	return writer, writing, readQueue
 
-def WriteFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue):
-	# Start ffmpeg video writer 
-	writer, writing, readQueue = OpenWriter(cam_params, stopReadQueue)
+def WriteFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=None):
+	# Ctrl-C from here on stops the camera (stopReadQueue), which then stops the writer
+	with QueueKeyboardInterrupt({"queue": stopReadQueue, "message": "STOP"}):
+		# Wait for the camera to open (openQueue: its settings, or None if it did
+		# not open). Opening it can set the frame size (a Basler's cameraSettings
+		# file, an emulated camera's clip, a FLIR's size rounded up to 16), and
+		# ffmpeg takes every frame at the size it was started with.
+		if openQueue is not None:
+			while not openQueue:
+				time.sleep(0.01)
+			if openQueue[0] is None:
+				print("No video for {}: its camera did not open.".format(cam_params["cameraName"]), flush=True)
+				return
+			cam_params = openQueue[0]
 
-	with QueueKeyboardInterrupt(readQueue):
+		# Start ffmpeg video writer
+		writer, writing, readQueue = OpenWriter(cam_params, stopReadQueue)
+
 		# Write until interrupted and/or stop message received
 		while(writing):
 			if writeQueue:

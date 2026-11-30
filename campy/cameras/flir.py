@@ -78,6 +78,15 @@ def OpenCamera(cam_params):
 	# Load camera settings
 	cam_params = LoadSettings(camera, cam_params)
 
+	# The frame size the camera sends (frameWidth and frameHeight rounded up to
+	# multiples of 16, or the size it kept if it refused them), for the video
+	# writer, which waits for it
+	try:
+		cam_params["frameWidth"] = camera.Width.GetValue()
+		cam_params["frameHeight"] = camera.Height.GetValue()
+	except Exception as e:
+		logging.error("Caught error at cameras/flir.py OpenCamera reading the frame size: {}".format(e))
+
 	return camera, cam_params
 
 
