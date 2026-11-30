@@ -7,6 +7,7 @@ import os, sys, time, csv, logging
 import numpy as np
 from collections import deque
 from scipy import io as sio
+from campy import frametimes
 
 
 def ImportCam(make):
@@ -88,8 +89,11 @@ def GetMakeList(params):
 
 def GrabData(cam_params):
 	grabdata = {}
-	grabdata["timeStamp"] = []
-	grabdata["frameNumber"] = []
+	# Each frame's number and timestamp, written to frametimes.npy as the
+	# recording goes, about every second
+	grabdata["frameTimes"] = frametimes.FrameTimes(
+		os.path.join(cam_params["videoFolder"], cam_params["cameraName"], 'frametimes.npy'),
+		cam_params["frameRate"])
 	grabdata["cameraName"] = cam_params["cameraName"]
 	grabdata["framesWithoutTimeStamp"] = 0
 
@@ -131,7 +135,7 @@ def ReadTimeStamp(cam, grabResult, grabdata, frameNumber):
 
 def CountFPS(grabdata, frameNumber, timeStamp):
 	if frameNumber % grabdata["chunkLengthInFrames"] == 0:
-		timeElapsed = timeStamp - grabdata["timeStamp"][0]
+		timeElapsed = timeStamp - grabdata["frameTimes"].first
 		if not timeElapsed > 0:
 			return # no rate yet (the first frame), or no time to count with
 		fpsCount = round((frameNumber - 1) / timeElapsed, 1)
@@ -170,8 +174,7 @@ def GrabFrames(cam_params, writeQueue, dispQueue, stopReadQueue, stopWriteQueue)
 
 			# Append timeStamp and frameNumber to grabdata
 			frameNumber += 1
-			grabdata['frameNumber'].append(frameNumber) # first frame = 1
-			grabdata['timeStamp'].append(timeStamp)
+			grabdata['frameTimes'].Add(frameNumber, timeStamp) # first frame = 1
 
 			# Display converted, downsampled image in the Window
 			if frameNumber % grabdata["frameRatio"] == 0:
@@ -208,17 +211,19 @@ def GrabFrames(cam_params, writeQueue, dispQueue, stopReadQueue, stopWriteQueue)
 def SaveMetadata(cam_params, grabdata):
 	full_folder_name = os.path.join(cam_params["videoFolder"], cam_params["cameraName"])
 
+	times = grabdata["frameTimes"]
+
 	try:
-		# Zero timeStamps, from the first frame that has one (a frame whose
-		# timestamp couldn't be read has NaN)
-		timeStamp = np.array(grabdata["timeStamp"], dtype=float)
-		known = timeStamp[np.isfinite(timeStamp)]
-		timeFirstGrab = known[0] if len(known) else 0.0
-		grabdata["timeStamp"] = timeStamp - timeFirstGrab
+		# The last frames into frametimes.npy (its times count from the first
+		# frame that has one: a frame whose timestamp couldn't be read has NaN)
+		times.Close()
+		if not times.count:
+			print('{} saved no frames.'.format(cam_params["cameraName"]))
+			return
 
 		# Get the frame and time counts to save into metadata
-		frame_count = grabdata['frameNumber'][-1]
-		time_count = float(known[-1] - timeFirstGrab) if len(known) else 0.0
+		frame_count = times.lastFrameNumber
+		time_count = float(times.last)
 		fps_count = int(round(frame_count/time_count)) if time_count > 0 else 0 # one frame: no time between frames
 		print('{} saved {} frames at {} fps.'.format(cam_params["cameraName"], frame_count, fps_count))
 		if grabdata["framesWithoutTimeStamp"]:
@@ -227,15 +232,13 @@ def SaveMetadata(cam_params, grabdata):
 
 		meta = cam_params
 
-		# Save frame data to numpy file
-		npy_filename = os.path.join(full_folder_name, 'frametimes.npy')
-		x = np.array([grabdata['frameNumber'], grabdata['timeStamp']])
-		np.save(npy_filename,x)
+		# Frame data, from the numpy file
+		x = np.load(os.path.join(full_folder_name, 'frametimes.npy'))
 
 		# Save parameters and recording metadata to csv spreadsheet, before the
 		# .mat, so that a .mat that can't be written doesn't take it along
 		csv_filename = os.path.join(full_folder_name, 'metadata.csv')
-		meta['totalFrames'] = grabdata['frameNumber'][-1]
+		meta['totalFrames'] = frame_count
 		meta['totalTime'] = time_count
 		if grabdata["framesWithoutTimeStamp"]:
 			meta['framesWithoutTimeStamp'] = grabdata["framesWithoutTimeStamp"]
@@ -253,8 +256,8 @@ def SaveMetadata(cam_params, grabdata):
 		# place once whole, so that a killed write leaves no part of a .mat
 		mat_filename = os.path.join(full_folder_name, 'frametimes.mat')
 		matdata = {};
-		matdata['frameNumber'] = grabdata['frameNumber']
-		matdata['timeStamp'] = grabdata['timeStamp']
+		matdata['frameNumber'] = x[0].astype(np.int64) # integers, as they were
+		matdata['timeStamp'] = x[1]
 		try:
 			with open(mat_filename + '.tmp', 'wb') as f:
 				sio.savemat(f, matdata, do_compression=True)
