@@ -66,6 +66,8 @@ pip install -e .
 - For Basler cameras, use the Pylon Viewer to configure and save your '.pfs' camera settings file. Examples are included in campy/configs.
 - Edit the config.yaml file to fit your system and recording configuration.
 - Several example config files are located in campy/configs.
+- A free-running FLIR camera (`cameraTrigger: "None"`) is set to run at `frameRate` (AcquisitionFrameRate), and gets back its own frame rate setting when campy closes it. If it cannot reach `frameRate` (a long exposure, a low USB limit, its sensor), campy says why. On a triggered FLIR camera, campy turns the frame rate cap off, since the trigger sets the rate.
+- `cameraLinkLimitMBps` (FLIR USB3 cameras): with `"auto"` (the default), campy raises a USB throughput limit that is too low for `frameRate` (frame size × `frameRate`, plus 10%) to what it needs; a limit that is enough is kept. A number sets the limit in MB/s, and `"None"` leaves the camera's own limit.
 - For help setting config parameters:
 ```
 campy-acquire --help

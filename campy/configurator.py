@@ -35,6 +35,7 @@ def DefaultParams():
 	params["cameraExposureTimeInUs"] = 1500
 	params["cameraGain"] = 1
 	params["disableGamma"] = True
+	params["cameraLinkLimitMBps"] = "auto" # USB throughput limit: "auto", a number in MB/s, or "None"
 
 	# Compression default parameters
 	params["ffmpegLogLevel"] = "quiet"
@@ -308,6 +309,13 @@ def ParseClargs(parser):
 		dest="bufferSize",
 		type=int, 
 		help="Size of buffer to use in camera in frames (default: 100).",
+	)
+	parser.add_argument(
+		"--cameraLinkLimitMBps",
+		dest="cameraLinkLimitMBps",
+		type=ast.literal_eval,
+		help="FLIR USB3 cameras' throughput limit: 'auto' (default) raises a limit too low for frameRate, \
+			a number sets it in MB/s, 'None' leaves the camera's own limit.",
 	)
 
 	# ffmpeg arguments
