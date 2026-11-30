@@ -2,6 +2,7 @@
 """
 import PySpin
 from campy.cameras import unicam
+from campy.trigger import trigger
 import os, sys, time, logging
 import numpy as np
 
@@ -97,12 +98,17 @@ def LoadSettings(camera, cam_params):
 	except Exception as e:
 		logging.error("Caught error at cameras/flir.py LoadSettings: {}".format(e))
 
+	# Frames an earlier run left on a triggered camera are discarded as it starts (DiscardLeftovers)
+	if cam_params.get("configTrig") and trigger.DrivesTrigger(cam_params):
+		_discardAtStart[id(camera)] = cam_params["cameraName"]
+
 	return cam_params
 
 
 def StartGrabbing(camera):
 	try:
 		camera.BeginAcquisition()
+		DiscardLeftovers(camera)
 		return True
 	except PySpin.SpinnakerException as e:
 		print("Error: {}".format(e))
@@ -110,6 +116,42 @@ def StartGrabbing(camera):
 	except Exception as e:
 		print("Exception in cameras/flir.py function StartGrabbing(camera): {}".format(e))
 		return False
+
+
+# A triggered camera whose run was killed or stopped while the trigger was
+# still pulsing can keep frames nobody read. The next run's BeginAcquisition
+# hands them over first: recorded as its first frame, a leftover numbers every
+# later frame of that camera one ahead of the other cameras' frames of the same
+# pulse. When campy starts the trigger itself, no pulse comes before every
+# camera says it is ready (campy.Main stops the trigger before any camera
+# opens, then starts it only once every camera's StartGrabbing has returned),
+# so any frame that comes before then is a leftover.
+LEFTOVER_WAIT_MS = 300 # a frame the camera holds comes within a few ms of BeginAcquisition
+LEFTOVER_MOST = 1000 # far more than a camera holds
+_discardAtStart = {} # id(camera): cameraName, set by LoadSettings
+
+
+def DiscardLeftovers(camera):
+	# Right after BeginAcquisition, before the trigger starts: releases every
+	# frame the camera already holds. Returns how many.
+	name = _discardAtStart.pop(id(camera), None)
+	if name is None:
+		return 0
+	n = 0
+	while n < LEFTOVER_MOST:
+		try:
+			image = camera.GetNextImage(LEFTOVER_WAIT_MS)
+		except Exception:
+			break # none came: the camera holds no more
+		n += 1
+		try:
+			image.Release()
+		except Exception:
+			pass
+	if n:
+		print("{}: discarded {} frame{} it still held from an earlier run, taken before this run's trigger "
+			"started.".format(name, n, "" if n == 1 else "s"), flush=True)
+	return n
 
 
 def GrabFrame(camera, frameNumber):
