@@ -2,7 +2,7 @@
 """
 
 import os, ast, yaml, time, logging
-from argparse import ArgumentParser, ArgumentDefaultsHelpFormatter
+from argparse import ArgumentParser, ArgumentDefaultsHelpFormatter, ArgumentTypeError
 from campy.cameras import unicam
 
 
@@ -78,13 +78,21 @@ def AutoParams(params, default_params):
 		"displayDownsample",
 		]
 
+	# 0 is valid for these: 0 dB gain, and displayFrameRate 0 turns the preview off
+	zero_ok = ["cameraGain", "displayFrameRate"]
+
 	for i in range(len(range_params)):
 		key = range_params[i]
 		default_value = default_params[key]
-		if params[key] <= 0:
-			params[key] = default_value
-			print("{} set to invalid value in config. Setting to default ({})."\
-					.format(key, default_value))
+		# A list gives one value per camera: check each value
+		values = params[key] if type(params[key]) is list else [params[key]]
+		for n in range(len(values)):
+			if values[n] < 0 or (values[n] == 0 and key not in zero_ok):
+				values[n] = default_value
+				print("{} set to invalid value in config. Setting to default ({})."\
+						.format(key, default_value))
+		if type(params[key]) is not list:
+			params[key] = values[0]
 
 	# Handle missing config parameters
 	if "numCams" in params.keys():
@@ -92,6 +100,15 @@ def AutoParams(params, default_params):
 			params["cameraNames"] = ["Camera%s" % n for n in range(params["numCams"])]
 		if "cameraSelection" not in params.keys():
 			params["cameraSelection"] = [n for n in range(params["numCams"])]
+		# One name or camera index alone is a list of one. Two cameras can't share
+		# one: a name would be read letter by letter, an index opens one device twice.
+		for key in ["cameraNames", "cameraSelection"]:
+			if type(params[key]) is not list:
+				if params["numCams"] != 1:
+					example = ["Camera%s" % n if key == "cameraNames" else n for n in range(params["numCams"])]
+					raise ValueError("{} is one value ({!r}) for {} cameras. Give one per camera, e.g. {}: {}"\
+						.format(key, params[key], params["numCams"], key, example))
+				params[key] = [params[key]]
 	else:
 		print("Please configure 'numCams' to the number of cameras you want to acquire.")
 
@@ -105,7 +122,7 @@ def ConfigureParams():
 	params = CombineConfigAndClargs(clargs)
 
 	# Optionally, user can manually set path to find ffmpeg binary.
-	if params["ffmpegPath"] is not "None":
+	if params["ffmpegPath"] != "None":
 		os.environ["IMAGEIO_FFMPEG_EXE"] = params["ffmpegPath"]
 
 	return params
@@ -181,14 +198,36 @@ def LoadConfig(config_path):
 
 def CombineConfigAndClargs(clargs):
 	params = LoadConfig(clargs.config)
-	params = CheckConfig(params, clargs)
+	# Command-line values go in before CheckConfig, so they get the same range
+	# checks as the config's, and cameraNames follows --numCams
 	for key, value in clargs.__dict__.items():
 		if value is not None:
 			params[key] = value
+	params = CheckConfig(params, clargs)
 	return params
 
 
-def ParseClargs(parser):
+def BoolValue(text):
+	# type=bool read every non-empty word as True, so --startArduino False was True
+	words = {"true": True, "1": True, "yes": True, "on": True,
+		"false": False, "0": False, "no": False, "off": False}
+	if text.strip().lower() not in words:
+		raise ArgumentTypeError("{!r} is not True or False".format(text))
+	return words[text.strip().lower()]
+
+
+def LiteralValue(text):
+	# A Python literal as before ("'h265'", "['Top', 'Side']", 3), else the text
+	# as typed, so --codec h265 needs no inner quotes. None is the text "None"
+	# that campy compares against (the None object counted as not given).
+	try:
+		value = ast.literal_eval(text)
+	except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+		return text
+	return "None" if value is None else value
+
+
+def ParseClargs(parser, argv=None):
 	parser.add_argument(
 		"config", metavar="config", help="Campy configuration .yaml file.",
 	)
@@ -225,7 +264,7 @@ def ParseClargs(parser):
 	parser.add_argument(
 		"--cameraNames", 
 		dest="cameraNames", 
-		type=ast.literal_eval, 
+		type=LiteralValue, 
 		help="Names assigned to the cameras in the order of cameraSelection.",
 	)
 	parser.add_argument(
@@ -240,13 +279,13 @@ def ParseClargs(parser):
 	parser.add_argument(
 		"--cameraMake", 
 		dest="cameraMake", 
-		type=ast.literal_eval,
+		type=LiteralValue,
 		help="Company that produced the camera. Currently supported: 'basler', 'flir'.",
 	)
 	parser.add_argument(
 		"--cameraSettings", 
 		dest="cameraSettings",
-		type=ast.literal_eval, 
+		type=LiteralValue, 
 		help="Path to camera settings file.",
 	)
 	parser.add_argument(
@@ -264,13 +303,13 @@ def ParseClargs(parser):
 	parser.add_argument(
 		"--cameraDebug", 
 		dest="cameraDebug",
-		type=bool, 
+		type=BoolValue, 
 		help="Flag to turn on camera debug mode.",
 	)
 	parser.add_argument(
 		"--cameraTrigger", 
 		dest="cameraTrigger",
-		type=ast.literal_eval, 
+		type=LiteralValue, 
 		help="String indicating trigger input to camera (e.g. 'Line3').",
 	)
 	parser.add_argument(
@@ -294,13 +333,13 @@ def ParseClargs(parser):
 	parser.add_argument(
 		"--disableGamma", 
 		dest="disableGamma",
-		type=bool, 
+		type=BoolValue, 
 		help="Whether to disable gamma (default: True).",
 	)
 	parser.add_argument(
 		"--bufferMode", 
 		dest="bufferMode",
-		type=ast.literal_eval, 
+		type=LiteralValue, 
 		help="Type of buffer to use in camera (default: 'OldestFirst').",
 	)
 	parser.add_argument(
@@ -319,20 +358,20 @@ def ParseClargs(parser):
 	parser.add_argument(
 		"--ffmpegLogLevel",
 		dest="ffmpegLogLevel",
-		type=ast.literal_eval,
+		type=LiteralValue,
 		help="Sets verbosity level for ffmpeg logging. ('quiet' (no warnings), \
 			'warning', 'info' (real-time stats)).",
 	)
 	parser.add_argument(
 		"--pixelFormatInput",
 		dest="pixelFormatInput",
-		type=ast.literal_eval,
+		type=LiteralValue,
 		help="Pixel format input. Use 'rgb24' for RGB or 'bayer_bggr8' for 8-bit bayer pattern.",
 	)
 	parser.add_argument(
 		"--pixelFormatOutput",
 		dest="pixelFormatOutput",
-		type=ast.literal_eval,
+		type=LiteralValue,
 		help="Pixel format output. Use 'rgb0' for best results.",
 	)
 	parser.add_argument(
@@ -345,13 +384,13 @@ def ParseClargs(parser):
 	parser.add_argument(
 		"--gpuMake",
 		dest="gpuMake",
-		type=ast.literal_eval,
+		type=LiteralValue,
 		help="Company that produced the GPU. Currently supported: 'nvidia', 'amd', 'intel' (QuickSync).",
 	)
 	parser.add_argument(
 		"--codec",
 		dest="codec",
-		type=ast.literal_eval,
+		type=LiteralValue,
 		help="Video codec for compression Currently supported: 'h264', 'h265' (hevc).",
 	)
 	parser.add_argument(
@@ -364,7 +403,7 @@ def ParseClargs(parser):
 	parser.add_argument(
 		"--preset",
 		dest="preset",
-		type=ast.literal_eval,
+		type=LiteralValue,
 		help="Compression preset (e.g. 'slow', 'fast', 'veryfast'). \
 				Incorrect settings may break the pipe. Test with ffmpegLogLevel 'warning' or 'info'.",
 	)
@@ -393,19 +432,19 @@ def ParseClargs(parser):
 	parser.add_argument(
 		"--triggerController",
 		dest="triggerController",
-		type=ast.literal_eval,
+		type=LiteralValue,
 		help="Microntroller make for camera triggering. Currently supported: 'arduino'.",
 	)
 	parser.add_argument(
 		"--startArduino",
 		dest="startArduino",
-		type=bool,
+		type=BoolValue,
 		help="If True, start Arduino after initializing cameras.",
 	)
 	parser.add_argument(
 		"--serialPort",
 		dest="serialPort",
-		type=ast.literal_eval,
+		type=LiteralValue,
 		help="Serial port for communicating with Arduino.",
 	)
 	parser.add_argument(
@@ -415,5 +454,5 @@ def ParseClargs(parser):
 		help="Digital pins on microcontroller board for sending TTL camera triggers.",
 	)
 
-	return parser.parse_args()
+	return parser.parse_args(argv)
 
