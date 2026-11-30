@@ -25,7 +25,6 @@ def chunkFiles(camNum):
     startFrame = 0
     endFrame = startFrame + chunkLengthInFrames - 1
     startTimeInSec = 0
-    timeInSec = 0
     hrsStart = 0; minStart = 0; secStart = 0; msStart = 0
 
     viddir = os.path.join(basedir,'Camera' + str(camNum+1))
@@ -58,7 +57,7 @@ def chunkFiles(camNum):
         if os.path.isfile(fname_out):
             print('Video ' + str(camNum+1) + ' chunk ' + str(t) + ' already exists...')
         else:
-            p = Popen(cmd.split())
+            Popen(cmd.split())
             print('Copying video ' + str(camNum+1) + ' chunk ' + str(t) + '...')
             time.sleep(5)
 

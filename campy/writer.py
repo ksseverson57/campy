@@ -24,7 +24,6 @@ def OpenWriter(cam_params, queue):
 		codec = str(cam_params["codec"])
 		quality = str(cam_params["quality"])
 		preset = str(cam_params["preset"])
-		frameRate = str(cam_params["frameRate"])
 		gpuID = str(cam_params["gpuID"])
 
 		# Load defaults
