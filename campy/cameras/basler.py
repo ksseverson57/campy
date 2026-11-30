@@ -73,9 +73,16 @@ def StartGrabbing(camera):
 		return False
 
 
+# How long a grab waits for the next frame, in ms (flir.GrabFrame waits 50 too).
+# It returns as soon as a frame comes. A timeout of 0 made the grab loop ask
+# about a thousand times a second, with an exception each time, and took each
+# frame up to the loop's 1 ms sleep after it came.
+GRAB_TIMEOUT_MS = 50
+
+
 def GrabFrame(camera, frameNumber):
 
-	return camera.RetrieveResult(0, pylon.TimeoutHandling_ThrowException)
+	return camera.RetrieveResult(GRAB_TIMEOUT_MS, pylon.TimeoutHandling_ThrowException)
 
 
 def GetImageArray(grabResult):

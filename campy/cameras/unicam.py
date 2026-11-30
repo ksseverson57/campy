@@ -98,11 +98,14 @@ def GrabData(cam_params):
 	elif cam_params["displayFrameRate"] > 0 and cam_params["displayFrameRate"] <= cam_params['frameRate']:
 		grabdata["frameRatio"] = int(round(cam_params["frameRate"]/cam_params["displayFrameRate"]))
 	else:
-		grabdata["frameRatio"] = cam_params["frameRate"]
+		# Faster than the camera: show every frame
+		grabdata["frameRatio"] = 1
 
 	# Calculate number of images and chunk length
 	grabdata["numImagesToGrab"] = int(round(cam_params["recTimeInSec"]*cam_params["frameRate"]))
-	grabdata["chunkLengthInFrames"] = int(round(cam_params["chunkLengthInSec"]*cam_params["frameRate"]))
+	# At least one frame: a chunkLengthInSec under half a frame rounds to 0, and
+	# CountFPS divides by it
+	grabdata["chunkLengthInFrames"] = max(1, int(round(cam_params["chunkLengthInSec"]*cam_params["frameRate"])))
 
 	return grabdata
 
@@ -111,12 +114,16 @@ def StartGrabbing(camera, cam_params, cam):
 	grabbing = cam.StartGrabbing(camera)
 	if grabbing:
 		print(cam_params["cameraName"], "ready to trigger.")
+	else:
+		print(cam_params["cameraName"], "could not start grabbing: nothing is recorded from it.")
 	return grabbing
 
 
 def CountFPS(grabdata, frameNumber, timeStamp):
 	if frameNumber % grabdata["chunkLengthInFrames"] == 0:
 		timeElapsed = timeStamp - grabdata["timeStamp"][0]
+		if not timeElapsed > 0:
+			return # no rate yet (the first frame), or no time to count with
 		fpsCount = round((frameNumber - 1) / timeElapsed, 1)
 		print('{} collected {} frames at {} fps for {} sec.'\
 			.format(grabdata["cameraName"], frameNumber, fpsCount, round(timeElapsed)))
@@ -135,6 +142,8 @@ def GrabFrames(cam_params, writeQueue, dispQueue, stopReadQueue, stopWriteQueue)
 
 	# Start grabbing frames from the camera
 	grabbing = StartGrabbing(camera, cam_params, cam)
+	if not grabbing:
+		stopReadQueue.append('STOP') # no frame will come: close the camera and the video now
 
 	frameNumber = 0
 	while(not stopReadQueue):
