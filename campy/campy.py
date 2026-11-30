@@ -32,9 +32,8 @@ def OpenSystems():
 	systems = unicam.LoadSystems(params)
 	systems = unicam.GetDeviceList(systems, params)
 
-	# Start camera triggers if configured
-	systems = trigger.StartTriggers(systems, params)
-
+	# The trigger starts in Main, in this process only, once every camera is
+	# grabbing (each camera process imports this module, so runs this too)
 	return systems, params
 
 
@@ -71,11 +70,37 @@ def AcquireOneCamera(n_cam):
 	writer.WriteFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue)
 
 
+def InitCameraProcess(readyQueue):
+	# Each camera process reports here when its camera is grabbing
+	unicam.readyQueue = readyQueue
+
+
 def Main():
-	with HandleKeyboardInterrupt():
+	keyboard = HandleKeyboardInterrupt()
+	interrupted = lambda: bool(keyboard.signal_received)
+	with keyboard:
+		# Check that the trigger Arduino answers before any camera starts: with
+		# a dead one, triggered cameras would wait for frames forever
+		try:
+			trigger.OpenTriggers(systems, params, interrupted)
+		except trigger.TriggerError as e:
+			print(e, flush=True)
+			CloseSystems(systems, params)
+			sys.exit(1)
+
 		# Acquire cameras in parallel with Windows- and Linux-compatible pool
-		p = mp.get_context("spawn").Pool(params["numCams"])
-		p.map_async(AcquireOneCamera,range(params["numCams"])).get()
+		ctx = mp.get_context("spawn")
+		readyQueue = ctx.Queue()
+		p = ctx.Pool(params["numCams"], initializer=InitCameraProcess, initargs=(readyQueue,))
+		result = p.map_async(AcquireOneCamera,range(params["numCams"]))
+
+		# Start the trigger once every camera is grabbing, so that each camera's
+		# first frame is the same pulse; not if the cameras stopped (Ctrl-C)
+		if trigger.DrivesTrigger(params):
+			ready, missing = unicam.WaitForCameras(readyQueue, params, result, interrupted)
+			if ready and trigger.WaitToStart(systems, params, interrupted) and not result.ready():
+				trigger.StartTriggers(systems, params)
+		result.get()
 
 	CloseSystems(systems, params)
 

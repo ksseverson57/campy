@@ -57,6 +57,7 @@ def DefaultParams():
 	params["startArduino"] = False
 	params["serialPort"] = "COM3"
 	params["digitalPins"] = [0,1,2,3,4,5,6]
+	params["readyTimeoutSec"] = 30 # longest wait for every camera to grab before starting the trigger
 
 	return params
 
@@ -413,6 +414,13 @@ def ParseClargs(parser):
 		dest="digitalPins",
 		type=int,
 		help="Digital pins on microcontroller board for sending TTL camera triggers.",
+	)
+	parser.add_argument(
+		"--readyTimeoutSec",
+		dest="readyTimeoutSec",
+		type=float,
+		help="Longest wait, in seconds, for every camera to be grabbing before campy starts "
+			"the Arduino trigger anyway (and says which cameras were not ready).",
 	)
 
 	return parser.parse_args()
