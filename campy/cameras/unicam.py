@@ -91,6 +91,7 @@ def GrabData(cam_params):
 	grabdata["timeStamp"] = []
 	grabdata["frameNumber"] = []
 	grabdata["cameraName"] = cam_params["cameraName"]
+	grabdata["framesWithoutTimeStamp"] = 0
 
 	# Calculate display rate
 	if cam_params["displayFrameRate"] <= 0:
@@ -114,9 +115,25 @@ def StartGrabbing(camera, cam_params, cam):
 	return grabbing
 
 
+def ReadTimeStamp(cam, grabResult, grabdata, frameNumber):
+	# A frame whose timestamp can't be read (a FLIR frame without chunk data)
+	# is still recorded, with NaN as its time: leaving it out would shift the
+	# video against the trigger from there on
+	try:
+		return cam.GetTimeStamp(grabResult)
+	except Exception as e:
+		grabdata["framesWithoutTimeStamp"] += 1
+		if grabdata["framesWithoutTimeStamp"] == 1:
+			print('{}: could not read the timestamp of frame {} ({}). The frame is recorded, with NaN as its time.'\
+				.format(grabdata["cameraName"], frameNumber, e))
+		return np.nan
+
+
 def CountFPS(grabdata, frameNumber, timeStamp):
 	if frameNumber % grabdata["chunkLengthInFrames"] == 0:
 		timeElapsed = timeStamp - grabdata["timeStamp"][0]
+		if not timeElapsed > 0:
+			return # no rate yet (the first frame), or no time to count with
 		fpsCount = round((frameNumber - 1) / timeElapsed, 1)
 		print('{} collected {} frames at {} fps for {} sec.'\
 			.format(grabdata["cameraName"], frameNumber, fpsCount, round(timeElapsed)))
@@ -138,9 +155,14 @@ def GrabFrames(cam_params, writeQueue, dispQueue, stopReadQueue, stopWriteQueue)
 
 	frameNumber = 0
 	while(not stopReadQueue):
+		grabResult = None
 		try:
 			# Grab image from camera buffer if available
 			grabResult = cam.GrabFrame(camera, frameNumber)
+
+			# Read the timestamp before the frame is queued and numbered, so that
+			# the video, frameNumber and timeStamp always have one entry per frame
+			timeStamp = ReadTimeStamp(cam, grabResult, grabdata, frameNumber + 1)
 
 			# Append numpy array to writeQueue for writer to append to file
 			img = cam.GetImageArray(grabResult)
@@ -149,7 +171,6 @@ def GrabFrames(cam_params, writeQueue, dispQueue, stopReadQueue, stopWriteQueue)
 			# Append timeStamp and frameNumber to grabdata
 			frameNumber += 1
 			grabdata['frameNumber'].append(frameNumber) # first frame = 1
-			timeStamp = cam.GetTimeStamp(grabResult)
 			grabdata['timeStamp'].append(timeStamp)
 
 			# Display converted, downsampled image in the Window
@@ -158,8 +179,6 @@ def GrabFrames(cam_params, writeQueue, dispQueue, stopReadQueue, stopWriteQueue)
 
 			CountFPS(grabdata, frameNumber, timeStamp)
 
-			cam.ReleaseFrame(grabResult)
-
 			if frameNumber >= grabdata["numImagesToGrab"]:
 				break
 
@@ -167,6 +186,16 @@ def GrabFrames(cam_params, writeQueue, dispQueue, stopReadQueue, stopWriteQueue)
 			if cam_params["cameraDebug"]:
 				logging.error('Caught exception at cameras/unicam.py GrabFrames: {}'.format(e))
 			time.sleep(0.001)
+
+		finally:
+			# Release every grabbed frame, also one that failed above: a camera
+			# whose buffers are never released stops sending frames
+			if grabResult is not None:
+				try:
+					cam.ReleaseFrame(grabResult)
+				except Exception as e:
+					if cam_params["cameraDebug"]:
+						logging.error('Caught exception at cameras/unicam.py ReleaseFrame: {}'.format(e))
 
 	# Close the camaera, save metadata, and tell writer and display to close
 	cam.CloseCamera(cam_params, camera)
@@ -180,15 +209,21 @@ def SaveMetadata(cam_params, grabdata):
 	full_folder_name = os.path.join(cam_params["videoFolder"], cam_params["cameraName"])
 
 	try:
-		# Zero timeStamps
-		timeFirstGrab = grabdata["timeStamp"][0]
-		grabdata["timeStamp"] = [i - timeFirstGrab for i in grabdata["timeStamp"]]
+		# Zero timeStamps, from the first frame that has one (a frame whose
+		# timestamp couldn't be read has NaN)
+		timeStamp = np.array(grabdata["timeStamp"], dtype=float)
+		known = timeStamp[np.isfinite(timeStamp)]
+		timeFirstGrab = known[0] if len(known) else 0.0
+		grabdata["timeStamp"] = timeStamp - timeFirstGrab
 
 		# Get the frame and time counts to save into metadata
 		frame_count = grabdata['frameNumber'][-1]
-		time_count = grabdata['timeStamp'][-1]
-		fps_count = int(round(frame_count/time_count))
+		time_count = float(known[-1] - timeFirstGrab) if len(known) else 0.0
+		fps_count = int(round(frame_count/time_count)) if time_count > 0 else 0 # one frame: no time between frames
 		print('{} saved {} frames at {} fps.'.format(cam_params["cameraName"], frame_count, fps_count))
+		if grabdata["framesWithoutTimeStamp"]:
+			print('{}: {} of them have no timestamp (NaN in frametimes).'\
+				.format(cam_params["cameraName"], grabdata["framesWithoutTimeStamp"]))
 
 		meta = cam_params
 
@@ -197,24 +232,36 @@ def SaveMetadata(cam_params, grabdata):
 		x = np.array([grabdata['frameNumber'], grabdata['timeStamp']])
 		np.save(npy_filename,x)
 
-		# Also save frame data to MATLAB file
-		mat_filename = os.path.join(full_folder_name, 'frametimes.mat')
-		matdata = {};
-		matdata['frameNumber'] = grabdata['frameNumber']
-		matdata['timeStamp'] = grabdata['timeStamp']
-		sio.savemat(mat_filename, matdata, do_compression=True)
-
-		# Save parameters and recording metadata to csv spreadsheet
+		# Save parameters and recording metadata to csv spreadsheet, before the
+		# .mat, so that a .mat that can't be written doesn't take it along
 		csv_filename = os.path.join(full_folder_name, 'metadata.csv')
 		meta['totalFrames'] = grabdata['frameNumber'][-1]
-		meta['totalTime'] = grabdata['timeStamp'][-1]
-		
-		with open(csv_filename, 'w', newline='') as f:
+		meta['totalTime'] = time_count
+		if grabdata["framesWithoutTimeStamp"]:
+			meta['framesWithoutTimeStamp'] = grabdata["framesWithoutTimeStamp"]
+
+		# UTF-8 on every system: a name or path in any language can be written
+		# and is read back the same anywhere
+		with open(csv_filename, 'w', newline='', encoding='utf-8') as f:
 			w = csv.writer(f, delimiter=',', quoting=csv.QUOTE_ALL)
 			for row in meta.items():
 				# Print items that are not objects or dicts
 				if isinstance(row[1],(list,str,int,float)):
 					w.writerow(row)
+
+		# Also save frame data to MATLAB file. Written beside it and moved into
+		# place once whole, so that a killed write leaves no part of a .mat
+		mat_filename = os.path.join(full_folder_name, 'frametimes.mat')
+		matdata = {};
+		matdata['frameNumber'] = grabdata['frameNumber']
+		matdata['timeStamp'] = grabdata['timeStamp']
+		try:
+			with open(mat_filename + '.tmp', 'wb') as f:
+				sio.savemat(f, matdata, do_compression=True)
+			os.replace(mat_filename + '.tmp', mat_filename)
+		finally:
+			if os.path.exists(mat_filename + '.tmp'):
+				os.remove(mat_filename + '.tmp')
 
 		print('Saved metadata for {}.'.format(cam_params['cameraName']))
 
