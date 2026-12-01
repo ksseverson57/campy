@@ -61,6 +61,7 @@ def OpenCamera(cam_params, stopWriteQueue):
 	except Exception as e:
 		logging.error("Caught error at cameras/unicam.py OpenCamera: {}".format(e))
 		stopWriteQueue.append('STOP')
+		camera = None
 
 	return cam, camera, cam_params
 
@@ -122,9 +123,24 @@ def CountFPS(grabdata, frameNumber, timeStamp):
 			.format(grabdata["cameraName"], frameNumber, fpsCount, round(timeElapsed)))
 
 
-def GrabFrames(cam_params, writeQueue, dispQueue, stopReadQueue, stopWriteQueue):
-	# Open the camera object
-	cam, camera, cam_params = OpenCamera(cam_params, stopWriteQueue)
+def GrabFrames(cam_params, writeQueue, dispQueue, stopReadQueue, stopWriteQueue, openQueue=None):
+	# Open the camera object, then hand its settings to the writer (openQueue;
+	# None if it did not open). Opening a camera can set frameWidth and
+	# frameHeight, so the writer opens the video only after this.
+	camera = None
+	try:
+		asked = (cam_params["frameWidth"], cam_params["frameHeight"])
+		cam, camera, cam_params = OpenCamera(cam_params, stopWriteQueue)
+		if camera is not None and (cam_params["frameWidth"], cam_params["frameHeight"]) != asked:
+			print("{}: video size {}x{}, the size the camera sends (frameWidth x frameHeight is {}x{}).".format(
+				cam_params["cameraName"], cam_params["frameWidth"], cam_params["frameHeight"], *asked), flush=True)
+	finally:
+		if openQueue is not None:
+			openQueue.append(cam_params if camera is not None else None)
+	if camera is None:
+		# OpenCamera has said why, and stopped the writer
+		dispQueue.append('STOP')
+		return
 
 	# Use Basler's default display window on Windows. Not supported on Linux
 	if sys.platform=='win32' and cam_params["cameraMake"] == 'basler':
