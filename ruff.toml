@@ -1,0 +1,13 @@
+# ruff (https://docs.astral.sh/ruff/): only the checks that find bugs, no style.
+# Run from this folder: pip install ruff, then: ruff check .
+target-version = "py37"
+
+[lint]
+select = [
+	"E9",   # syntax errors
+	"F63",  # comparisons that are always true or false (`is` with a literal, ...)
+	"F7",   # statements in the wrong place (return outside a function, break outside a loop, ...)
+	"F82",  # undefined names
+	"F811", # a name defined again before the first one is used
+	"F841", # a variable assigned and never read
+]

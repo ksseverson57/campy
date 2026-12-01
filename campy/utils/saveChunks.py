@@ -27,7 +27,6 @@ def chunkFiles(camNum):
 
     startFrame = 0
     startTimeInSec = 0
-    timeInSec = 0
     hrsStart = 0; minStart = 0; secStart = 0; msStart = 0
 
     for t in range(0,numChunks):
@@ -48,7 +47,7 @@ def chunkFiles(camNum):
         ' -c:v copy -c:a copy ' + str(startFrame) + '.mp4' + ' -async 1 '
         ' -hide_banner -loglevel panic')
 
-        p = Popen(cmd.split())
+        Popen(cmd.split())
 
         startFrame = startFrame + chunkLengthInFrames
         startTimeInSec = startTimeInSec + chunkLengthInSec

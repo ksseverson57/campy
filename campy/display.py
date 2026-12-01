@@ -44,7 +44,7 @@ def DisplayFrames(cam_params, dispQueue):
 						imageWindow.set_data(img)
 						figure.canvas.draw()
 						figure.canvas.flush_events()
-					except Exception as e:
+					except Exception:
 						# logging.error('Caught exception at display.py DisplayFrames: {}'.format(e))
 						pass
 				else:

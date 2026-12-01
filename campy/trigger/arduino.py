@@ -51,8 +51,3 @@ def StopTriggers(systems):
 	# Send command and close connection
 	systems["serial"].write(serialString.encode())
 	systems["serial"].close()
-
-
-def ReceiveReadySignal(systems, params):
-
-	return readySignal
