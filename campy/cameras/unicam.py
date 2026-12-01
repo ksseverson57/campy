@@ -9,6 +9,12 @@ from collections import deque
 from scipy import io as sio
 
 
+class CameraLost(Exception):
+	# Raised by a camera module's GrabFrame when its camera is gone (unplugged):
+	# the grab loop stops, instead of retrying it until Ctrl-C
+	pass
+
+
 def ImportCam(make):
 	if make == "basler":
 		from campy.cameras import basler as cam
@@ -162,6 +168,10 @@ def GrabFrames(cam_params, writeQueue, dispQueue, stopReadQueue, stopWriteQueue)
 
 			if frameNumber >= grabdata["numImagesToGrab"]:
 				break
+
+		except CameraLost as e:
+			print("{}: {}. Stopped recording after frame {}.".format(cam_params["cameraName"], e, frameNumber))
+			break
 
 		except Exception as e:
 			if cam_params["cameraDebug"]:
