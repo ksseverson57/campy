@@ -15,9 +15,12 @@ def OpenWriter(cam_params, queue):
 			os.makedirs(folder_name)
 			print("Made directory {}.".format(folder_name))
 
-		# Flip blue and red for flir camera input
-		if cam_params["pixelFormatInput"] == "bayer_bggr8" and cam_params["cameraMake"] == "flir":
-			cam_params["pixelFormatInput"] == "bayer_rggb8"
+		# Flip blue and red for flir camera input: cameras/flir.py sets a FLIR
+		# camera to BayerRG8 for "bayer_bggr8" too, so ffmpeg must read RGGB.
+		# (This compared with == instead of setting, so red and blue were swapped.)
+		pix_fmt_in = cam_params["pixelFormatInput"]
+		if pix_fmt_in == "bayer_bggr8" and cam_params["cameraMake"] == "flir":
+			pix_fmt_in = "bayer_rggb8"
 
 		# Load encoding parameters from cam_params
 		pix_fmt_out = cam_params["pixelFormatOutput"]
@@ -116,7 +119,7 @@ def OpenWriter(cam_params, queue):
 				fps=cam_params["frameRate"],
 				quality=None,
 				codec=codec,
-				pix_fmt_in=cam_params["pixelFormatInput"], # "bayer_bggr8", "gray", "rgb24", "bgr0", "yuv420p"
+				pix_fmt_in=pix_fmt_in, # "bayer_bggr8", "gray", "rgb24", "bgr0", "yuv420p"
 				pix_fmt_out=pix_fmt_out,
 				bitrate=None,
 				ffmpeg_log_level=cam_params["ffmpegLogLevel"], # "warning", "quiet", "info"
