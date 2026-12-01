@@ -2,7 +2,7 @@
 """
 import PySpin
 from campy.cameras import unicam
-import os, sys, time, logging
+import os, sys, time, math, logging
 import numpy as np
 
 
@@ -91,6 +91,11 @@ def LoadSettings(camera, cam_params):
 		# pixel format, exposure, gain, gamma, buffer and chunkdata mode (e.g. timestamp/frame info))
 		cam_params = ConfigureCustomImageSettings(camera, cam_params)
 
+		# USB throughput limit, then frame rate: what the camera can reach
+		# depends on the frame size and pixel format set above
+		cam_params = ConfigureLinkLimit(camera, cam_params)
+		cam_params = ConfigureFrameRate(camera, cam_params)
+
 	except Exception as e:
 		logging.error("Caught error at cameras/flir.py LoadSettings: {}".format(e))
 
@@ -170,6 +175,7 @@ def CloseCamera(cam_params, camera):
 			try:
 				# Close camera
 				camera.EndAcquisition()
+				RestoreFrameRate(camera, cam_params)
 				camera.DeInit()
 				del camera
 				break
@@ -742,6 +748,201 @@ def ConfigureTrigger(camera, cam_params):
 
 	except Exception as e:
 		logging.error("Caught error at cameras/flir.py ConfigureTrigger: {}".format(e))
+
+	return cam_params
+
+
+# The switch that lets AcquisitionFrameRate set the camera's rate:
+# AcquisitionFrameRateEnable on the Blackfly S and other recent models,
+# AcquisitionFrameRateEnabled on older Point Grey models (e.g. Grasshopper3,
+# Chameleon3), which also choose their own rate until AcquisitionFrameRateAuto is Off
+FRAME_RATE_SWITCHES = ("AcquisitionFrameRateEnable", "AcquisitionFrameRateEnabled")
+
+# "auto" raises a USB throughput limit to what frameRate needs, plus this margin
+LINK_LIMIT_HEADROOM = 1.1
+
+
+def FreeRuns(cam_params):
+	# No trigger: the camera times its own frames
+	return str(cam_params["cameraTrigger"]).lower() == "none"
+
+
+def GetNode(nodemap, name, kind):
+	# The named node as kind (PySpin.CFloatPtr, ...), or None where this camera has no such node
+	node = nodemap.GetNode(name)
+	if node is None:
+		return None
+	node = kind(node)
+	if PySpin.IsAvailable(node) and PySpin.IsReadable(node):
+		return node
+	return None
+
+
+def ReadNode(nodemap, name, kind):
+	node = GetNode(nodemap, name, kind)
+	return node.GetValue() if node is not None else None
+
+
+def FrameRateSwitch(nodemap):
+	for name in FRAME_RATE_SWITCHES:
+		node = GetNode(nodemap, name, PySpin.CBooleanPtr)
+		if node is not None:
+			return node
+	return None
+
+
+def ConfigureFrameRate(camera, cam_params):
+	"""
+	A free-running camera (cameraTrigger "None") is set to run at frameRate.
+	campy stops after frameRate x recTimeInSec frames and stamps the video at
+	frameRate, so a camera left at its own rate (a Blackfly S runs at up to
+	~170 fps) records too fast and its video plays slowed down.
+
+	AcquisitionFrameRate only caps the rate: a long exposure, the USB
+	throughput limit or the sensor can hold the camera below it. So campy reads
+	back the rate the camera will run at (resultingFrameRate, in metadata.csv)
+	and says why when it is not frameRate. RestoreFrameRate puts back what the
+	camera had when campy closes it.
+
+	A triggered camera's rate is set by its trigger. A cap left on it (by
+	SpinView, or by a free-running run killed before it closed the camera)
+	makes it drop triggers that come faster, so it is turned off.
+	"""
+	name, rate = cam_params["cameraName"], float(cam_params["frameRate"])
+	try:
+		nodemap = camera.GetNodeMap()
+		switch = FrameRateSwitch(nodemap)
+		if not FreeRuns(cam_params):
+			if switch is not None and PySpin.IsWritable(switch) and switch.GetValue():
+				switch.SetValue(False)
+				print("Frame rate cap turned off (the trigger sets the frame rate)...")
+			return cam_params
+
+		node = GetNode(nodemap, "AcquisitionFrameRate", PySpin.CFloatPtr)
+		auto = GetNode(nodemap, "AcquisitionFrameRateAuto", PySpin.CEnumerationPtr)
+		if switch is None or node is None or not PySpin.IsWritable(switch):
+			print("{}: this camera's frame rate cannot be set, so it free-runs at its own rate, "
+				"not at frameRate {:g}.".format(name, rate), flush=True)
+			return cam_params
+
+		# What the camera had, for RestoreFrameRate
+		cam_params["frameRateFound"] = {
+			"enabled": switch.GetValue(),
+			"rate": node.GetValue(),
+			"auto": auto.GetCurrentEntry().GetSymbolic() if auto is not None else None,
+			}
+
+		if auto is not None and PySpin.IsWritable(auto):
+			off = auto.GetEntryByName("Off")
+			if off is not None and PySpin.IsAvailable(off):
+				auto.SetIntValue(off.GetValue())
+		switch.SetValue(True)
+		if not PySpin.IsWritable(node):
+			print("{}: this camera's frame rate cannot be set, so it free-runs at its own rate, "
+				"not at frameRate {:g}.".format(name, rate), flush=True)
+			return cam_params
+
+		# The camera refuses a rate outside its range, whose maximum follows
+		# the frame size, pixel format and USB throughput limit
+		node.SetValue(min(max(rate, node.GetMin()), node.GetMax()))
+
+		fps = ReadNode(nodemap, "AcquisitionResultingFrameRate", PySpin.CFloatPtr)
+		if fps is None:
+			fps = node.GetValue()
+		cam_params["resultingFrameRate"] = round(fps, 3)
+		if abs(fps - rate) <= 0.001 * rate: # AcquisitionFrameRate has its own step: 80 is set as 79.998
+			print("Frame rate set to {:.3f} fps (free-running)...".format(fps))
+		else:
+			print("{}: free-running at {:.1f} fps, not frameRate {:g}: {}. Its video will still say {:g} fps."\
+				.format(name, fps, rate, FrameRateShortfall(nodemap, fps, rate), rate), flush=True)
+
+	except Exception as e:
+		logging.error("Caught error at cameras/flir.py ConfigureFrameRate: {}".format(e))
+
+	return cam_params
+
+
+def FrameRateShortfall(nodemap, fps, rate):
+	# Why a free-running camera will not run at frameRate, in words
+	if fps > rate:
+		return "that is the slowest it free-runs at (trigger it to record more slowly)"
+	exposure = ReadNode(nodemap, "ExposureTime", PySpin.CFloatPtr)
+	frame = ReadNode(nodemap, "PayloadSize", PySpin.CIntegerPtr)
+	limit = ReadNode(nodemap, "DeviceLinkThroughputLimit", PySpin.CIntegerPtr)
+	if exposure is not None and exposure > 1e6 / rate:
+		return "its exposure, {:.0f} us (cameraExposureTimeInUs), is longer than a frame at {:g} fps"\
+			.format(exposure, rate)
+	if frame and limit and frame * rate > limit:
+		return "its USB link is limited to {:.0f} MB/s (cameraLinkLimitMBps), and its frames at {:g} fps need "\
+			"{:.0f} MB/s".format(limit / 1e6, rate, frame * rate / 1e6)
+	return "that is the most its sensor reads out with this frame size, pixel format and exposure"
+
+
+def RestoreFrameRate(camera, cam_params):
+	"""
+	Puts back the frame rate settings ConfigureFrameRate found on a
+	free-running camera. The camera keeps them until it is unplugged, and a
+	cap left on would make a later triggered recording drop faster triggers.
+	"""
+	found = cam_params.get("frameRateFound")
+	if not found:
+		return
+	try:
+		nodemap = camera.GetNodeMap()
+		# The switch first: the rate can be set only while it is on
+		FrameRateSwitch(nodemap).SetValue(found["enabled"])
+		node = GetNode(nodemap, "AcquisitionFrameRate", PySpin.CFloatPtr)
+		if found["enabled"] and node is not None and PySpin.IsWritable(node):
+			node.SetValue(min(max(found["rate"], node.GetMin()), node.GetMax()))
+		auto = GetNode(nodemap, "AcquisitionFrameRateAuto", PySpin.CEnumerationPtr)
+		if found["auto"] is not None and auto is not None and PySpin.IsWritable(auto):
+			auto.SetIntValue(auto.GetEntryByName(found["auto"]).GetValue())
+	except Exception as e:
+		logging.error("Caught error at cameras/flir.py RestoreFrameRate: {}".format(e))
+
+
+def ConfigureLinkLimit(camera, cam_params):
+	"""
+	Sets the camera's USB throughput limit (DeviceLinkThroughputLimit) from
+	cameraLinkLimitMBps:
+	  "auto" (default)  a limit below what frameRate needs (frame bytes x
+	                    frameRate, plus 10%) is raised to that; a limit that is
+	                    enough is kept (a lower one can be on purpose, so that
+	                    cameras share a USB bus)
+	  a number          that many MB/s
+	  "None"            the camera's limit is left as it is
+	A camera's live limit is not always the one it saved: a Blackfly S left
+	plugged in through a computer restart came up at 43 MB/s, which holds
+	1280x1024 Mono8 to about 33 fps. The limit is not put back at close: a
+	limit that is high enough holds no later recording back.
+	"""
+	setting = cam_params.get("cameraLinkLimitMBps", "auto")
+	if str(setting).lower() == "none":
+		return cam_params
+	try:
+		nodemap = camera.GetNodeMap()
+		node = GetNode(nodemap, "DeviceLinkThroughputLimit", PySpin.CIntegerPtr)
+		if node is None or not PySpin.IsWritable(node):
+			return cam_params # no such limit on this camera (e.g. GigE models)
+		found, lowest, highest, step = node.GetValue(), node.GetMin(), node.GetMax(), node.GetInc()
+
+		if str(setting).lower() == "auto":
+			frame = ReadNode(nodemap, "PayloadSize", PySpin.CIntegerPtr)
+			needed = frame * float(cam_params["frameRate"]) * LINK_LIMIT_HEADROOM if frame else 0
+			if found >= needed:
+				return cam_params
+			want = lowest + math.ceil((needed - lowest) / step) * step
+		else:
+			want = float(setting) * 1e6
+			want = lowest + math.floor((want - lowest) / step) * step
+		want = int(min(max(want, lowest), highest))
+
+		if want != found:
+			node.SetValue(want)
+			print("USB throughput limit set to {:.0f} MB/s (it was {:.0f})...".format(want / 1e6, found / 1e6))
+
+	except Exception as e:
+		logging.error("Caught error at cameras/flir.py ConfigureLinkLimit: {}".format(e))
 
 	return cam_params
 
