@@ -85,7 +85,7 @@ serialPort: "<port>" # e.g., "COM3" or "/dev/ttyACM0"
 triggerController: "arduino"
 ```
 4. Open and upload the "trigger.ino" file (in campy/trigger folder) to your board. Make sure the baudrate is set to 115200, and the serial monitor is closed while using pyserial connection.
-5. Campy can now communicate with the microcontroller to synchronously trigger the cameras once acquisition has initialized.
+5. Campy can now communicate with the microcontroller to synchronously trigger the cameras once acquisition has initialized. Before any camera starts, campy checks that the board answers, and stops with a message if it doesn't. It starts the trigger once every camera is grabbing (at most `readyTimeoutSec` later, default 30 s), so each camera's first frame is the same trigger pulse.
 
 Alternatively, to configure campy for external triggering:
 Start campy before triggering. Campy will wait for external triggers to initialize. To stop the recording, either configure a set recording time in campy or stop triggers before manually exiting campy (see Stop Recording below). 

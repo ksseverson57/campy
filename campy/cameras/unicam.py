@@ -3,10 +3,65 @@ Unicam unifies camera APIs with common syntax to simplify multi-camera acquisiti
 reduce redundancy in campy code.
 """
 
-import os, sys, time, csv, logging
+import os, sys, time, csv, queue, logging
 import numpy as np
 from collections import deque
 from scipy import io as sio
+
+
+# Set in each camera process (campy.InitCameraProcess): where it tells campy's
+# main process that its camera is grabbing, so the trigger starts after all are
+readyQueue = None
+
+
+def SignalReady(cam_params, ok=True, error=""):
+	# Tell campy's main process this camera is grabbing, or that it never will
+	if readyQueue is not None:
+		readyQueue.put((cam_params["n_cam"], cam_params["cameraName"], ok, error))
+
+
+def WaitForCameras(readyQueue, params, result=None, interrupted=lambda: False):
+	"""
+	Wait until every camera reports it is grabbing, or that it failed, for at
+	most readyTimeoutSec. Stops early if the camera processes end (result is
+	the pool's AsyncResult) or if interrupted (Ctrl-C). Returns the names of
+	the cameras that are ready, and a reason for each one that is not.
+	"""
+	names = params["cameraNames"]
+	pending = {n: names[n] for n in range(params["numCams"])}
+	ready, missing = [], {}
+	timeout = float(params["readyTimeoutSec"])
+	deadline = time.monotonic() + timeout
+	stopped = False
+	while pending:
+		try:
+			n_cam, name, ok, error = readyQueue.get(timeout=0.1)
+		except queue.Empty:
+			stopped = (result is not None and result.ready()) or interrupted()
+			if stopped or time.monotonic() > deadline:
+				break
+			continue
+		pending.pop(n_cam, None)
+		if ok:
+			ready.append(name)
+		else:
+			missing[name] = error or "did not start grabbing"
+	for name in pending.values():
+		missing[name] = "stopped before it was ready" if stopped else \
+			"not ready after {:g} s (readyTimeoutSec)".format(timeout)
+
+	if not missing:
+		print("The camera is ready." if len(ready) == 1 else "All {} cameras are ready.".format(len(ready)), flush=True)
+	else:
+		print("{} of {} cameras are ready. Not ready: {}.".format(len(ready), params["numCams"],
+			"; ".join("{} ({})".format(name, why) for name, why in missing.items())), flush=True)
+	return ready, missing
+
+
+class CameraLost(Exception):
+	# Raised by a camera module's GrabFrame when its camera is gone (unplugged):
+	# the grab loop stops, instead of retrying it until Ctrl-C
+	pass
 
 
 def ImportCam(make):
@@ -60,6 +115,7 @@ def OpenCamera(cam_params, stopWriteQueue):
 
 	except Exception as e:
 		logging.error("Caught error at cameras/unicam.py OpenCamera: {}".format(e))
+		SignalReady(cam_params, False, "failed to open: {}".format(e))
 		stopWriteQueue.append('STOP')
 
 	return cam, camera, cam_params
@@ -110,7 +166,8 @@ def GrabData(cam_params):
 def StartGrabbing(camera, cam_params, cam):
 	grabbing = cam.StartGrabbing(camera)
 	if grabbing:
-		print(cam_params["cameraName"], "ready to trigger.")
+		print(cam_params["cameraName"], "ready to trigger.", flush=True)
+	SignalReady(cam_params, bool(grabbing))
 	return grabbing
 
 
@@ -162,6 +219,10 @@ def GrabFrames(cam_params, writeQueue, dispQueue, stopReadQueue, stopWriteQueue)
 
 			if frameNumber >= grabdata["numImagesToGrab"]:
 				break
+
+		except CameraLost as e:
+			print("{}: {}. Stopped recording after frame {}.".format(cam_params["cameraName"], e, frameNumber))
+			break
 
 		except Exception as e:
 			if cam_params["cameraDebug"]:
