@@ -105,6 +105,8 @@ campy-acquire ./configs/campy_config.yaml
 recTimeInSeconds: 3600
 ```
 - To manually end, press Ctrl^C. Please wait until campy exits!
+  - If a camera hangs as it closes, press Ctrl^C again: campy stops that camera's process and names it. Its video keeps the frames ffmpeg was already given, but its metadata files are not saved. Two presses within a second count as one.
+- If one camera fails during a recording, the other cameras go on and save their recordings as usual. At the end campy lists the cameras that did not record to the end, with why, and exits with code 1 (0 when every camera did).
 - Three files, "frametimes.mat", "frametimes.npy", and "metadata.csv", will be saved along with the video file in each camera folder containing timestamps, frame numbers, and other recording metadata.
 
 ### Helpful tips
