@@ -19,6 +19,7 @@ def DefaultParams():
 	params["videoFilename"] = "0.mp4"
 	params["frameRate"] = 100
 	params["recTimeInSec"] = 10
+	params["stopAtFreeGB"] = 2 # stop the recording cleanly below this much free disk space (0: never)
 
 	# Camera default parameters
 	params["cameraMake"] = "basler"
@@ -216,6 +217,13 @@ def ParseClargs(parser):
 		type=float,
 		help="Recording time in seconds.",
 	)    
+	parser.add_argument(
+		"--stopAtFreeGB",
+		dest="stopAtFreeGB",
+		type=float,
+		help="Stop the recording cleanly, as with Ctrl-C, when the video folder's disk has less free space \
+			than this many GB, so that every video and its metadata are saved whole (0: never).",
+	)
 	parser.add_argument(
 		"--numCams", 
 		dest="numCams", 
